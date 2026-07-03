@@ -1,0 +1,4 @@
+@import "tailwindcss";
+
+/* Leaflet CSS override — loaded from node_modules via Vite */
+@import "leaflet/dist/leaflet.css";
