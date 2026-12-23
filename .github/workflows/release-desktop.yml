@@ -1,0 +1,59 @@
+name: Release LogiX Agency Desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    name: Build and publish Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            frontend-web/package-lock.json
+            electron/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend-web
+        run: npm ci
+
+      - name: Install desktop dependencies
+        working-directory: electron
+        run: npm ci
+
+      - name: Build agency renderer
+        working-directory: electron
+        run: npm run build:renderer
+        env:
+          VITE_API_URL: ${{ vars.VITE_API_URL || 'https://logistics-engine.onrender.com/api' }}
+
+      - name: Build and publish installer to GitHub Releases
+        working-directory: electron
+        run: npx electron-builder --win nsis --x64 --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: logix-agency-windows-installer
+          path: |
+            electron/dist-desktop/*.exe
+            electron/dist-desktop/latest.yml
+            electron/dist-desktop/*.blockmap
+          if-no-files-found: error

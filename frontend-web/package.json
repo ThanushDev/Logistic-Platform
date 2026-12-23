@@ -4,8 +4,12 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --mode agency",
+    "dev:admin": "vite --mode admin",
+    "dev:agency": "vite --mode agency",
     "build": "vite build",
+    "build:admin": "vite build --mode admin",
+    "build:agency": "vite build --mode agency",
     "lint": "oxlint",
     "preview": "vite preview"
   },

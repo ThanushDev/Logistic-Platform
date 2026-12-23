@@ -1,11 +1,14 @@
 const { Router } = require('express');
 const ctrl = require('../controllers/cargoController');
-const authenticate = require('../middleware/auth');
+const authorize = require('../middleware/rbac');
+const { agencyGuard } = require('../middleware/licence');
 
 const router = Router();
 
-router.post('/',            authenticate, ctrl.createOrder);
-router.get('/pending',      authenticate, ctrl.getPendingOrders);
-router.put('/:id/status',   authenticate, ctrl.updateOrderStatus);
+router.use(...agencyGuard, authorize('agency_owner', 'dispatcher'));
+
+router.post('/', ctrl.createOrder);
+router.get('/pending', ctrl.getPendingOrders);
+router.put('/:id/status', ctrl.updateOrderStatus);
 
 module.exports = router;

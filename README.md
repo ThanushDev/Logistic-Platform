@@ -1,212 +1,248 @@
-# Smart Logistics & Route Optimization System
+# LogiX — B2B Transport Agency Platform
 
-Intelligent National Freight & Multi-Modal Supply Chain Harmonization Network.
+LogiX is a B2B SaaS logistics platform for transport agencies. Each agency gets a
+licence key, a fleet workspace (lorries, drivers, trip assignment, expiry alerts,
+live tracking and fleet map) and a desktop app. A separate admin console issues and
+manages agency licences.
 
-## System Overview
+Hosting stays on free tiers with no card required:
 
-A full-stack logistics platform connecting shippers, carriers, and drivers through real-time route optimization, GPS tracking, and cargo management. The system uses a greedy Nearest-Neighbor VRP solver powered by OSRM road-network data to minimize travel distance across multi-stop trips.
+| Part | Host | Notes |
+|---|---|---|
+| Database | Supabase PostgreSQL | Free project, Session Pooler connection string |
+| API + Socket.IO | Render free web service | Sleeps when idle; frontend shows "Waking up the server..." |
+| Admin + Agency web apps | Vercel free projects (2 projects, same repo) | Built from `frontend-web/` with `VITE_APP_TARGET=admin` / `agency` |
+| Windows desktop app | GitHub Releases | `LogiX Agency` Electron installer built by tags `v*` |
+| Driver app | Expo / React Native | Android licence enforcement, GPS tracking, generic QR scanner |
 
-### Core Structural Pillars
+## Roles
 
-| Pillar | Description |
+| Role | Access |
 |---|---|
-| **Consolidation & Pooling** | Cargo orders are pooled from multiple shippers and intelligently batched onto single truck trips to maximize utilization. |
-| **AI Route Optimization** | A Python microservice computes the optimal stop sequence using real OSRM road distances, respecting pickup-before-dropoff constraints. |
-| **Spatio-Temporal Tracking** | All locations are stored as PostGIS geometry points; real-time GPS is streamed from the driver's mobile app to the web dashboard via Socket.IO. |
+| `admin` | Licence console only (`/api/admin/*`, own profile). No agency business data. |
+| `agency_owner` | Full agency workspace, activate licence, create dispatcher/driver accounts within plan limits |
+| `dispatcher` | Fleet operations for their agency |
+| `driver` | Own trips and profile in the agency app / driver mobile app |
 
-## Tech Stack
+Legacy `carrier` / `company` users are normalised to `agency_owner`. Shipper and
+port/gate-pass features were removed; the `gate_passes` table is kept untouched in
+the database and no API/UI uses it.
 
-| Layer | Technology |
-|---|---|
-| **Backend API** | Node.js, Express.js, PostgreSQL (pg) |
-| **Optimization Engine** | Python, FastAPI, NumPy, OSRM |
-| **Web Dashboard** | React (Vite), Tailwind CSS, Leaflet, Socket.IO Client |
-| **Mobile App** | React Native (Expo), Socket.IO Client, Expo Location |
-| **Database** | PostgreSQL + PostGIS (Supabase) |
-| **Maps** | OpenStreetMap (free tiles), OSRM (free routing) |
+## Licence lifecycle
 
-## Project Structure
+1. Admin creates an agency (`POST /api/admin/agencies`). The server generates the
+   `XXXX-XXXX-XXXX-XXXX` licence key and a temporary owner password. Both are
+   returned **once**; only the HMAC-SHA256 hash of the key (peppered with
+   `LICENCE_PEPPER`) is stored.
+2. Owner signs in, is forced to change the temporary password, then activates the
+   agency with the key (`POST /api/license/activate`). Activation is one-time and
+   sets the licence expiry for the plan (`starter` 30d, `growth` 90d,
+   `enterprise`/`legacy` 365d).
+3. Every agency route, driver route and Socket.IO handshake checks the agency
+   licence via a short-TTL cache. Blocked agencies receive `403` with
+   `LICENCE_NOT_ACTIVATED`, `LICENCE_SUSPENDED` or `LICENCE_EXPIRED`; expired
+   licences are lazily marked `expired`.
+4. Admin can suspend/reactivate, extend the licence, regenerate the key (resets
+   activation and unlinks devices), reset the owner password, unlink devices and
+   edit internal notes.
+
+## Project structure
 
 ```
 Smart-Logistics-Platform/
-├── backend-node/           # Express API Gateway (port 4000)
-│   ├── config/             # DB pool, Socket.IO init
-│   ├── controllers/        # auth, cargo, trip business logic
-│   ├── middleware/          # JWT auth, error handler
-│   ├── routes/             # Express route definitions
-│   ├── migrations/         # SQL schema migrations
-│   ├── server.js           # Entry point
-│   └── Dockerfile
-│
-├── engine-python/          # FastAI Optimization Engine (port 8000)
-│   ├── app/
-│   │   ├── api/routes.py   # /api/optimize-route endpoint
-│   │   ├── core/config.py  # Env-based settings
-│   │   └── services/       # VRP optimizer (nearest-neighbor + OSRM)
-│   ├── main.py             # Entry point
-│   ├── Dockerfile
-│   └── render.yaml
-│
-├── frontend-web/           # React Dashboard (port 5173)
-│   ├── src/
-│   │   ├── components/     # Sidebar, OptimizationMap
-│   │   ├── pages/          # Dashboard, LiveTracking
-│   │   ├── context/        # AuthContext
-│   │   └── services/       # Axios api.js
-│   ├── vercel.json
-│   └── Dockerfile          # (optional: static build via Nginx)
-│
-└── driver-app/             # React Native (Expo)
-    ├── src/
-    │   ├── screens/        # LoginScreen, DriverDashboardScreen
-    │   ├── services/       # api.js, socket.js, trackingService.js
-    │   └── utils/          # location.js (Expo Location helpers)
-    └── App.js
+├── backend-node/              # Express API + Socket.IO
+│   ├── controllers/           # auth, admin, licence, lorries, drivers, trips, tracking, ...
+│   ├── middleware/            # JWT auth, RBAC, licence + password-change guards
+│   ├── routes/                # /api/admin, /api/license, /api/auth, /api/lorries, ...
+│   ├── services/              # agencyService (keys/HMAC), licenceService (cache/expiry)
+│   ├── migrations/            # 001..006 (run in order in Supabase SQL editor)
+│   ├── scripts/tenant-isolation-check.js
+│   └── server.js
+├── engine-python/             # FastAPI route optimizer (unchanged)
+├── frontend-web/              # React + Vite; two build targets from one source
+│   ├── src/admin/             # Admin console (AdminApp entry)
+│   ├── src/agency/            # Agency workspace (AgencyApp entry)
+│   ├── src/services/          # api.js, config.js, session.js, websocket.js
+│   └── vercel.json
+├── electron/                  # LogiX Agency Windows desktop shell
+│   ├── main.js                # Single-instance, sandboxed window, safeStorage, updater
+│   ├── preload.js             # window.logixDesktop bridge
+│   └── build/icon.ico|png
+├── driver-app/                # Expo Android driver app (licence + password enforcement)
+└── .github/workflows/         # logix-ci.yml + release-desktop.yml (tag v*)
 ```
 
-## Local Development
+## Database migrations
 
-### Prerequisites
+Run in order in the Supabase SQL Editor (all are idempotent and can be re-run):
 
-- Node.js 20+
-- Python 3.11+
-- A Supabase project with PostGIS enabled
+1. `backend-node/migrations/001_schema.sql`
+2. `backend-node/migrations/002_add_password_hash.sql`
+3. `backend-node/migrations/003_port_operations_extended.sql` (historical; table kept)
+4. `backend-node/migrations/004_password_reset_tokens.sql`
+5. `backend-node/migrations/005_schema_sync.sql`
+6. `backend-node/migrations/006_agencies_licence.sql` — creates `agencies`,
+   `licence_activations`, adds `users.agency_id`, `must_change_password`,
+   `last_login_at`, new role constraint, maps legacy carriers/companies to
+   `agency_owner` with one agency per carrier and backfills `agency_id`.
 
-### 1. Database
+## Environment variables
 
-Run `backend-node/migrations/001_schema.sql` and `002_add_password_hash.sql` in the Supabase SQL Editor.
+### Render — `backend-node`
 
-### 2. Backend API
-
-```bash
-cd backend-node
-cp .env.example .env          # Edit with your Supabase credentials
-npm install
-npm run dev                   # http://localhost:4000
-```
-
-### 3. Python Engine
-
-```bash
-cd engine-python
-cp .env.example .env
-pip install -r requirements.txt
-python main.py                # http://localhost:8000
-```
-
-### 4. Web Dashboard
-
-```bash
-cd frontend-web
-cp .env.example .env
-npm install
-npm run dev                   # http://localhost:5173
-```
-
-### 5. Driver App (optional)
-
-```bash
-cd driver-app
-npm install
-npx expo start                # Scan QR with Expo Go
-```
-
-## Deployment
-
-### Database — Supabase (Free Tier)
-
-1. Create a project at [supabase.com](https://supabase.com).
-2. Enable **PostGIS** in the Database > Extensions panel.
-3. Open the SQL Editor and run `backend-node/migrations/001_schema.sql` then `002_add_password_hash.sql`.
-4. Copy your connection string (`Project Settings > Database > Connection string`) into the `DATABASE_URL` env var.
-
-### Python Engine — Render (Free Tier)
-
-| Step | Action |
-|---|---|
-| 1 | Push the repo to GitHub. |
-| 2 | In Render Dashboard, create a **New Web Service**. |
-| 3 | Point to `engine-python/` as the root directory. |
-| 4 | Set **Build Command**: `pip install -r requirements.txt` |
-| 5 | Set **Start Command**: `uvicorn main:app --host 0.0.0.0 --port $PORT` |
-| 6 | Add environment variable `PORT` = `8000`. |
-| 7 | Deploy. Copy the public URL (e.g., `https://logistics-engine.onrender.com`). |
-
-Alternatively, use the provided `render.yaml` with Render Blueprints.
-
-### Node.js API — Render (Free Tier)
-
-| Step | Action |
-|---|---|
-| 1 | Create a **New Web Service** pointing to `backend-node/`. |
-| 2 | **Build Command**: `npm ci --omit=dev` |
-| 3 | **Start Command**: `node server.js` |
-| 4 | Add env vars: `DATABASE_URL`, `JWT_SECRET`, `PYTHON_ENGINE_URL` (the Python Render URL). |
-
-### Web Dashboard — Vercel (Free Tier)
-
-| Step | Action |
-|---|---|
-| 1 | Install Vercel CLI or connect GitHub repo. |
-| 2 | Set **Root Directory** to `frontend-web`. |
-| 3 | **Build Command**: `npm run build` |
-| 4 | **Output Directory**: `dist` |
-| 5 | Add env vars: `VITE_API_URL` and `VITE_SOCKET_URL` pointing to the Node.js Render URL. |
-| 6 | The `vercel.json` file handles SPA routing automatically. |
-
-## API Reference
-
-### Node.js Backend (`/api`)
-
-| Method | Endpoint | Auth | Description |
-|---|---|---|---|
-| POST | `/api/auth/register` | No | Register a new user |
-| POST | `/api/auth/login` | No | Login, returns JWT |
-| GET | `/api/auth/me` | Yes | Current user profile |
-| POST | `/api/cargo` | Yes | Create a cargo order |
-| GET | `/api/cargo/pending` | Yes | List pending orders |
-| PUT | `/api/cargo/:id/status` | Yes | Update order status |
-| POST | `/api/trips/optimize` | Yes | Generate optimized trip |
-
-### Python Engine (`/api`)
-
-| Method | Endpoint | Description |
+| Variable | Required | Description |
 |---|---|---|
-| GET | `/health` | Engine health check |
-| POST | `/api/optimize-route` | Route optimization (Nearest-Neighbor + OSRM) |
+| `DATABASE_URL` | Yes | Supabase Session Pooler connection string |
+| `JWT_SECRET` | Yes | Long random secret for access/refresh tokens |
+| `LICENCE_PEPPER` | Yes in production | HMAC pepper for licence keys; server exits if missing when `NODE_ENV=production` |
+| `NODE_ENV` | Yes | `production` on Render |
+| `PYTHON_ENGINE_URL` | No | Optimization engine URL; falls back if unreachable |
+| `CORS_ORIGINS` | Recommended | Comma-separated Vercel URLs (admin + agency) |
+| `FRONTEND_URL` | Recommended | Password-reset link base URL (e.g. the agency Vercel URL) |
+| `PORT` | No | Render sets this automatically |
 
-### WebSocket Events
+Generate a pepper with:
 
-| Event | Direction | Payload | Description |
-|---|---|---|---|
-| `join_trip` | Client → Server | `trip_id: string` | Driver joins trip room |
-| `update_location` | Client → Server | `{ trip_id, lat, lng }` | Driver sends GPS |
-| `location_changed` | Server → Client | `{ trip_id, lat, lng, timestamp }` | Broadcast to dashboard |
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
 
-## Environment Variables
+### Vercel — two projects from the same repo (`frontend-web/`)
 
-### Backend Node (`backend-node/.env`)
+Create **two Vercel projects** with Root Directory `frontend-web`, Framework
+Preset Vite, Output Directory `dist`:
 
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `PORT` | No | `4000` | Server port |
-| `DATABASE_URL` | Yes | — | Supabase PostgreSQL connection string |
-| `JWT_SECRET` | Yes | — | Secret key for signing JWTs |
-| `PYTHON_ENGINE_URL` | Yes | — | URL of the deployed Python engine |
+| Setting | Admin project | Agency project |
+|---|---|---|
+| Build Command | `npm run build:admin` | `npm run build:agency` |
+| Env `VITE_APP_TARGET` | `admin` | `agency` |
+| Env `VITE_API_URL` | `https://<your-render-service>.onrender.com/api` | same |
+| Env `VITE_SOCKET_URL` | optional (derived from API URL) | optional |
 
-### Python Engine (`engine-python/.env`)
+Both builds share the same source; the unused target is aliased away at build
+time so admin bundles contain no agency pages (and vice versa).
 
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `PORT` | No | `8000` | Server port |
-| `HOST` | No | `0.0.0.0` | Bind address |
+### Local frontend (`frontend-web/.env`)
 
-### Web Dashboard (`frontend-web/.env`)
+```bash
+VITE_API_URL=http://localhost:4000/api
+# VITE_APP_TARGET is set by the npm scripts / --mode admin|agency
+```
 
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `VITE_API_URL` | No | `http://localhost:4000/api` | Node.js API base URL |
-| `VITE_SOCKET_URL` | No | `http://localhost:4000` | Socket.IO server URL |
+### Driver app (`driver-app/.env`)
+
+```bash
+EXPO_PUBLIC_API_URL=http://<your-lan-ip>:4000/api   # default: Render URL
+EXPO_PUBLIC_SOCKET_URL=http://<your-lan-ip>:4000    # optional
+```
+
+## Local development
+
+```bash
+# 1. Backend
+cd backend-node
+cp .env.example .env      # fill DATABASE_URL, JWT_SECRET, LICENCE_PEPPER
+npm install
+npm run dev               # http://localhost:4000
+
+# 2. Admin console (separate terminal)
+cd frontend-web
+npm install
+npm run dev:admin         # http://localhost:5173
+
+# 3. Agency workspace
+cd frontend-web
+npm run dev:agency        # http://localhost:5173
+
+# 4. Python optimizer (optional)
+cd engine-python && pip install -r requirements.txt && python main.py
+
+# 5. Driver app (Expo)
+cd driver-app && npm install && npx expo start
+```
+
+Checks:
+
+```bash
+cd backend-node && node scripts/tenant-isolation-check.js
+cd frontend-web && npm run lint && npm run build:admin && npm run build:agency
+```
+
+## Desktop app (Windows `.exe`)
+
+The Electron app bundles the agency build (`VITE_APP_TARGET=agency`, relative
+base for `file://`, hash router) with `contextIsolation: true`,
+`nodeIntegration: false`, sandbox enabled, no remote module, external links in
+the system browser, single-instance lock, tokens encrypted with Electron
+`safeStorage` (localStorage fallback), runtime server URL override in
+**Server settings**, and auto-updates via `electron-updater` from public GitHub
+Releases.
+
+From the repository root (`Smart-Logistics-Platform/`):
+
+```powershell
+cd frontend-web
+npm ci
+cd ..\electron
+npm ci
+npm run build:desktop
+```
+
+`npm run build:desktop` builds the agency renderer into `electron/renderer` and
+runs electron-builder (NSIS, x64, per-user, desktop shortcut) producing:
+
+```
+electron/dist-desktop/LogiX-Agency-Setup-1.0.0.exe
+electron/dist-desktop/latest.yml
+```
+
+To override the built-in API URL, set `VITE_API_URL` before the build, or use
+**Server settings** inside the app at runtime (stored in the user profile).
+
+### Releasing and auto-updates
+
+Push a version tag matching `electron/package.json`:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+`.github/workflows/release-desktop.yml` builds on `windows-latest` and publishes
+the installer, `latest.yml` and blockmap to GitHub Releases. Installed apps check
+public GitHub Releases for updates on launch.
+
+### Windows SmartScreen
+
+The installer is not code-signed (free tier), so Windows SmartScreen may show
+"Windows protected your PC". Click **More info → Run anyway** to install.
+
+## API summary
+
+| Area | Endpoints |
+|---|---|
+| Auth | `POST /api/auth/login`, `/refresh`, `/change-password`, `/forgot-password`, `/reset-password`, `GET /api/auth/me` (self-registration disabled) |
+| Admin (admin only) | `GET /api/admin/summary`, `GET/POST /api/admin/agencies`, `GET/PATCH /api/admin/agencies/:id`, `/status`, `/extend-licence`, `/regenerate-key`, `/reset-owner-password`, `/unlink-devices` |
+| Licence | `POST /api/license/activate` (`agency_owner`, after password change; rate-limited) |
+| Agency data (licence + tenant scoped) | `/api/lorries`, `/api/drivers`, `/api/trips`, `/api/trip-assignments`, `/api/expiry-alerts`, `/api/tracking/live-fleet`, `/api/trucks`, `/api/users/drivers`, `/api/users/staff`, `/api/cargo` |
+
+All agency data queries are scoped by `req.user.agency_id`. Run
+`node backend-node/scripts/tenant-isolation-check.js` (requires the API running)
+to verify 134 cross-tenant and licence checks.
+
+### Socket.IO events
+
+| Event | Direction | Description |
+|---|---|---|
+| `join_trip` / `join_agency` | Client → Server | Join tenant-scoped room (validated against agency) |
+| `driver_location_update` | Client → Server | Driver GPS update |
+| `location_changed` | Server → Client | Trip location broadcast |
+| `fleet_location_update` | Server → Client | Agency room fleet location |
+| `expiry_alert` | Server → Client | Agency expiry alerts |
+
+Handshake errors include `TOKEN_MISSING`, `TOKEN_EXPIRED`, `TOKEN_INVALID`,
+`PASSWORD_CHANGE_REQUIRED`, `LICENCE_NOT_ACTIVATED`, `LICENCE_SUSPENDED`,
+`LICENCE_EXPIRED`.
 
 ## License
 

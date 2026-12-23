@@ -1,65 +1,140 @@
-import { useState, useEffect, useRef, useCallback } from "react";
-import { io } from "socket.io-client";
+import { useState, useEffect, useRef } from "react";
+import { MapPin } from "lucide-react";
 import OptimizationMap from "../components/OptimizationMap";
-
-const MOCK_TRIP = {
-  id: "trip-001",
-  truck_location: { lat: 7.8731, lng: 80.7718 },
-  optimized_stops: [
-    { sequence: 0, order_id: "ORD-001", type: "pickup", lat: 7.2906, lng: 80.6337 },
-    { sequence: 1, order_id: "ORD-002", type: "pickup", lat: 6.9271, lng: 79.8612 },
-    { sequence: 2, order_id: "ORD-002", type: "dropoff", lat: 6.9497, lng: 80.7891 },
-    { sequence: 3, order_id: "ORD-001", type: "dropoff", lat: 7.9403, lng: 81.0188 },
-  ],
-  route_geometry: {
-    type: "LineString",
-    coordinates: [
-      [80.7718, 7.8731], [80.6337, 7.2906],
-      [79.8612, 6.9271], [80.7891, 6.9497],
-      [81.0188, 7.9403],
-    ],
-  },
-  total_distance_m: 245000,
-  total_duration_s: 14200,
-};
-
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || "http://localhost:4000";
+import api, { getApiErrorMessage } from "../services/api";
+import { getSocket } from "../services/websocket";
 
 export default function LiveTracking() {
-  const [trip, setTrip] = useState(MOCK_TRIP);
+  const [activeTrips, setActiveTrips] = useState([]);
+  const [selectedTrip, setSelectedTrip] = useState(null);
   const [connected, setConnected] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
   const socketRef = useRef(null);
+  const selectedTripRef = useRef(null);
 
   useEffect(() => {
-    const socket = io(SOCKET_URL, {
-      auth: { token: localStorage.getItem("token") || "mock-token" },
-      transports: ["websocket"],
-    });
+    selectedTripRef.current = selectedTrip;
+  }, [selectedTrip]);
 
-    socket.on("connect", () => {
-      setConnected(true);
-      socket.emit("join_trip", trip.id);
-    });
+  // Fetch active trips from backend
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
 
-    socket.on("disconnect", () => setConnected(false));
+    (async () => {
+      try {
+        const { data } = await api.get("/trips", {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
 
-    socket.on("location_changed", (data) => {
-      setTrip((prev) => ({
-        ...prev,
-        truck_location: { lat: data.lat, lng: data.lng },
-      }));
-    });
+        const active = (Array.isArray(data?.trips) ? data.trips : []).filter(
+          (t) =>
+            t.status === "in_progress" ||
+            t.status === "planned" ||
+            t.status === "active" ||
+            t.status === "scheduled"
+        );
+        setActiveTrips(active);
+        setError("");
+        setSelectedTrip(
+          (prev) => active.find((t) => t.id === prev?.id) ?? active[0] ?? null
+        );
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          err.name === "CanceledError" ||
+          err.code === "ERR_CANCELED"
+        ) {
+          return;
+        }
+        setActiveTrips([]);
+        setSelectedTrip(null);
+        setError(getApiErrorMessage(err, "Failed to load trips"));
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    })();
 
+    return () => controller.abort();
+  }, [reloadKey]);
+
+  // Shared socket connection for real-time location updates. The socket is
+  // owned by the app-level service; this component only attaches listeners.
+  useEffect(() => {
+    const socket = getSocket();
     socketRef.current = socket;
-    return () => socket.disconnect();
-  }, [trip.id]);
+    setConnected(socket.connected);
+
+    const joinSelectedTrip = () => {
+      const tripId = selectedTripRef.current?.id;
+      if (tripId && socket.connected) socket.emit("join_trip", tripId);
+    };
+
+    const onConnect = () => {
+      setConnected(true);
+      // Re-join after reconnects because room membership is per-connection.
+      joinSelectedTrip();
+    };
+    const onDisconnect = () => setConnected(false);
+    const onLocationChanged = (data) => {
+      if (!data || data.trip_id == null) return;
+      const lat = Number(data.lat);
+      const lng = Number(data.lng);
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+      setActiveTrips((prev) =>
+        prev.map((t) =>
+          t.id === data.trip_id ? { ...t, current_lat: lat, current_lng: lng } : t
+        )
+      );
+      setSelectedTrip((prev) => {
+        if (prev && prev.id === data.trip_id) {
+          return { ...prev, current_lat: lat, current_lng: lng };
+        }
+        return prev;
+      });
+    };
+
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+    socket.on("location_changed", onLocationChanged);
+    if (socket.connected) joinSelectedTrip();
+
+    return () => {
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
+      socket.off("location_changed", onLocationChanged);
+      socketRef.current = null;
+      // Never disconnect the shared socket from a component.
+    };
+  }, []);
+
+  // Join trip room when selected trip changes
+  useEffect(() => {
+    const socket = socketRef.current;
+    if (selectedTrip?.id && socket?.connected) {
+      socket.emit("join_trip", selectedTrip.id);
+    }
+  }, [selectedTrip?.id]);
+
+  const hasLocation =
+    selectedTrip?.current_lat != null && selectedTrip?.current_lng != null;
+  const truckLocation = hasLocation
+    ? {
+        lat: Number(selectedTrip.current_lat),
+        lng: Number(selectedTrip.current_lng),
+      }
+    : null;
 
   return (
     <div className="flex h-full">
       <aside className="w-80 bg-white border-r border-slate-200 flex flex-col shrink-0">
         <div className="p-4 border-b border-slate-200">
           <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-slate-800">Trip Overview</h2>
+            <h2 className="text-lg font-bold text-slate-800">Live Tracking</h2>
             <span
               className={`w-2.5 h-2.5 rounded-full ${
                 connected ? "bg-green-500" : "bg-red-400"
@@ -68,41 +143,73 @@ export default function LiveTracking() {
             />
           </div>
           <p className="text-sm text-slate-500 mt-1">
-            {trip.optimized_stops.length} stops &middot;{" "}
-            {(trip.total_distance_m / 1000).toFixed(1)} km
+            {activeTrips.length} active trip{activeTrips.length !== 1 ? "s" : ""}
           </p>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-3 space-y-2">
-          {trip.optimized_stops.map((stop) => (
-            <div
-              key={`${stop.order_id}-${stop.type}`}
-              className={`flex items-start gap-3 p-3 rounded-lg border ${
-                stop.type === "pickup"
-                  ? "border-green-200 bg-green-50"
-                  : "border-red-200 bg-red-50"
-              }`}
+        {error && (
+          <div className="mx-3 mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            <p>{error}</p>
+            <button
+              onClick={() => setReloadKey((k) => k + 1)}
+              className="mt-1 font-medium text-red-800 underline cursor-pointer"
             >
-              <div
-                className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold text-white shrink-0 ${
-                  stop.type === "pickup" ? "bg-green-500" : "bg-red-500"
+              Retry
+            </button>
+          </div>
+        )}
+
+        <div className="flex-1 overflow-y-auto p-3 space-y-2">
+          {loading ? (
+            <p className="text-sm text-slate-400 text-center py-8">Loading trips...</p>
+          ) : activeTrips.length === 0 ? (
+            <p className="text-sm text-slate-400 text-center py-8">
+              {error ? "Unable to load trips." : "No active trips to display."}
+            </p>
+          ) : (
+            activeTrips.map((trip) => (
+              <button
+                key={trip.id}
+                onClick={() => setSelectedTrip(trip)}
+                className={`w-full text-left p-3 rounded-lg border transition cursor-pointer ${
+                  selectedTrip?.id === trip.id
+                    ? "border-blue-300 bg-blue-50"
+                    : "border-slate-200 bg-white hover:bg-slate-50"
                 }`}
               >
-                {stop.sequence + 1}
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-slate-800">
-                  {stop.type === "pickup" ? "Pickup" : "Dropoff"}
-                </p>
-                <p className="text-xs text-slate-500 truncate">
-                  Order {stop.order_id}
-                </p>
-                <p className="text-xs text-slate-400 font-mono">
-                  {stop.lat.toFixed(4)}, {stop.lng.toFixed(4)}
-                </p>
-              </div>
-            </div>
-          ))}
+                <div className="flex items-center gap-2">
+                  <MapPin
+                    size={16}
+                    className={
+                      trip.status === "in_progress" || trip.status === "active"
+                        ? "text-green-500"
+                        : "text-blue-500"
+                    }
+                  />
+                  <span className="text-sm font-medium text-slate-800">
+                    Trip #{String(trip.id ?? "").slice(0, 6)}
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center gap-2 text-xs text-slate-400">
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full font-medium ${
+                      trip.status === "in_progress" || trip.status === "active"
+                        ? "bg-green-100 text-green-700"
+                        : "bg-blue-100 text-blue-700"
+                    }`}
+                  >
+                    {trip.status}
+                  </span>
+                  {trip.current_lat != null && trip.current_lng != null && (
+                    <span className="font-mono">
+                      {Number(trip.current_lat).toFixed(4)},{" "}
+                      {Number(trip.current_lng).toFixed(4)}
+                    </span>
+                  )}
+                </div>
+              </button>
+            ))
+          )}
         </div>
 
         <div className="p-4 border-t border-slate-200 text-sm text-slate-500">
@@ -114,33 +221,31 @@ export default function LiveTracking() {
             />
             <span>{connected ? "Connected" : "Disconnected"}</span>
           </div>
-          <div className="flex justify-between">
-            <span>Truck</span>
-            <span className="font-mono text-xs text-slate-500">
-              {trip.truck_location.lat.toFixed(4)}, {trip.truck_location.lng.toFixed(4)}
-            </span>
-          </div>
-          <div className="flex justify-between mt-1">
-            <span>Est. Distance</span>
-            <span className="font-semibold text-slate-800">
-              {(trip.total_distance_m / 1000).toFixed(1)} km
-            </span>
-          </div>
-          <div className="flex justify-between mt-1">
-            <span>Est. Duration</span>
-            <span className="font-semibold text-slate-800">
-              {Math.floor(trip.total_duration_s / 60)} min
-            </span>
-          </div>
+          {selectedTrip && (
+            <div className="flex justify-between">
+              <span>Selected</span>
+              <span className="font-mono text-xs text-slate-500">
+                Trip #{String(selectedTrip.id ?? "").slice(0, 6)}
+              </span>
+            </div>
+          )}
         </div>
       </aside>
 
       <main className="flex-1 p-4">
-        <OptimizationMap
-          truckLocation={trip.truck_location}
-          optimizedStops={trip.optimized_stops}
-          routeGeometry={trip.route_geometry}
-        />
+        {!selectedTrip ? (
+          <div className="w-full h-full flex items-center justify-center bg-white rounded-xl border border-slate-200">
+            <p className="text-slate-400 text-sm">
+              {loading ? "Loading..." : "Select a trip from the sidebar to view on map"}
+            </p>
+          </div>
+        ) : (
+          <OptimizationMap
+            truckLocation={truckLocation}
+            optimizedStops={[]}
+            routeGeometry={null}
+          />
+        )}
       </main>
     </div>
   );
