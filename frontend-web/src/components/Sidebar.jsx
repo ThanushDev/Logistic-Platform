@@ -12,11 +12,8 @@ import {
   Clock,
   AlertTriangle,
   User,
-  Server,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { isDesktop } from "../services/config";
-import ServerSettingsModal from "./ServerSettingsModal";
 
 const ROLE_LABELS = {
   agency_owner: "Agency owner",
@@ -67,7 +64,6 @@ const navGroupsByRole = {
 
 export default function Sidebar({ activeHash = "#dashboard" }) {
   const [collapsed, setCollapsed] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const { user, agency, logout } = useAuth();
   const role = user?.role || "dispatcher";
   const groups = navGroupsByRole[role] || navGroupsByRole.dispatcher;
@@ -141,16 +137,6 @@ export default function Sidebar({ activeHash = "#dashboard" }) {
       </nav>
 
       <div className="space-y-1 border-t border-slate-800 p-2">
-        {isDesktop() && (
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2.5 text-slate-400 transition-colors hover:bg-slate-800 hover:text-white"
-          >
-            <Server size={20} />
-            {!collapsed && <span className="text-sm">Server settings</span>}
-          </button>
-        )}
         <button
           type="button"
           onClick={logout}
@@ -161,9 +147,6 @@ export default function Sidebar({ activeHash = "#dashboard" }) {
         </button>
       </div>
 
-      {settingsOpen && (
-        <ServerSettingsModal onClose={() => setSettingsOpen(false)} />
-      )}
     </aside>
   );
 }

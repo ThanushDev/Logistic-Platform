@@ -1,11 +1,8 @@
-import { useState } from "react";
-import { Server, ShieldCheck } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { isDesktop } from "../services/config";
 import Card from "../components/ui/Card";
 import Button from "../components/ui/Button";
 import ChangePasswordForm from "../components/ChangePasswordForm";
-import ServerSettingsModal from "../components/ServerSettingsModal";
 import { formatDate } from "../utils/status";
 
 function initialsOf(name) {
@@ -20,7 +17,6 @@ function initialsOf(name) {
 
 export default function AdminProfile() {
   const { user } = useAuth();
-  const [settingsOpen, setSettingsOpen] = useState(false);
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 p-6 lg:p-8">
@@ -52,15 +48,6 @@ export default function AdminProfile() {
             </span>
           </div>
         </div>
-        {isDesktop() && (
-          <Button
-            variant="secondary"
-            onClick={() => setSettingsOpen(true)}
-            className="gap-2 self-start sm:self-auto"
-          >
-            <Server size={15} /> Server settings
-          </Button>
-        )}
       </Card>
 
       <Card>
@@ -71,9 +58,6 @@ export default function AdminProfile() {
         <ChangePasswordForm />
       </Card>
 
-      {settingsOpen && (
-        <ServerSettingsModal onClose={() => setSettingsOpen(false)} />
-      )}
     </div>
   );
 }

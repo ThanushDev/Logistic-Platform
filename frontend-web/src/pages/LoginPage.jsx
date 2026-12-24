@@ -1,9 +1,7 @@
 import { useState } from "react";
-import { Eye, EyeOff, Server } from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { getApiErrorMessage } from "../services/api";
-import { isDesktop } from "../services/config";
-import ServerSettingsModal from "../components/ServerSettingsModal";
 
 const BRANDING = {
   admin: {
@@ -33,7 +31,6 @@ export default function LoginPage({ target }) {
   const [showPw, setShowPw] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -136,21 +133,9 @@ export default function LoginPage({ target }) {
 
           <p className="text-center text-xs text-slate-500">{branding.footnote}</p>
 
-          {isDesktop() && (
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="mx-auto flex cursor-pointer items-center gap-1.5 text-xs text-slate-400 transition hover:text-slate-200"
-            >
-              <Server size={13} /> Server settings
-            </button>
-          )}
         </form>
       </div>
 
-      {settingsOpen && (
-        <ServerSettingsModal onClose={() => setSettingsOpen(false)} />
-      )}
     </div>
   );
 }

@@ -1,9 +1,10 @@
 import { useState, useEffect } from "react";
-import { Users, Plus, Edit, Trash2, Save, X, Image, Calendar, MapPin, RefreshCw } from "lucide-react";
+import { Users, Plus, Edit, Trash2, Save, Upload, Image, Calendar, MapPin, RefreshCw } from "lucide-react";
 import api, { getApiErrorMessage } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import Card from "../components/ui/Card";
 import Button from "../components/ui/Button";
+import Modal from "../components/Modal";
 
 const inputCls =
   "w-full rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition-colors duration-200 focus:border-slate-400 focus:ring-4 focus:ring-slate-950/5";
@@ -50,7 +51,10 @@ export default function Drivers() {
   // Form state
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const [licenseImageUrl, setLicenseImageUrl] = useState("");
+  const [licenceFile, setLicenceFile] = useState(null);
+  const [preview, setPreview] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState("");
   const [licenseExpiry, setLicenseExpiry] = useState("");
   const [status, setStatus] = useState("active");
 
@@ -71,31 +75,52 @@ export default function Drivers() {
     fetchDrivers();
   }, []);
 
+  const pickLicence = (file) => {
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+      setFormError("Choose a JPG, PNG or WEBP image.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setFormError("The image must be 5 MB or smaller.");
+      return;
+    }
+    setFormError("");
+    setLicenceFile(file);
+    setPreview(URL.createObjectURL(file));
+  };
+
+  const closeForm = () => {
+    if (saving) return;
+    setOpenForm(false);
+    setEditing(false);
+    setCurrentDriver(null);
+    resetForm();
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setError("");
+    setFormError("");
 
     if (!name.trim() || !phone.trim() || !licenseExpiry) {
-      setError("Name, phone, and license expiry are required");
+      setFormError("Enter the name, phone number and licence expiry date.");
       return;
     }
 
+    const body = new FormData();
+    body.append("name", name.trim());
+    body.append("phone", phone.trim());
+    body.append("license_expiry", licenseExpiry);
+    if (editing) body.append("status", status);
+    if (licenceFile) body.append("licence", licenceFile);
+    const config = { headers: { "Content-Type": "multipart/form-data" }, timeout: 90000 };
+
+    setSaving(true);
     try {
       if (editing && currentDriver) {
-        await api.patch(`/drivers/${currentDriver.id}`, {
-          name,
-          phone,
-          driving_license_image_url: licenseImageUrl || undefined,
-          license_expiry: licenseExpiry,
-          status,
-        });
+        await api.patch(`/drivers/${currentDriver.id}`, body, config);
       } else {
-        await api.post("/drivers", {
-          name: name.trim(),
-          phone: phone.trim(),
-          driving_license_image_url: licenseImageUrl || null,
-          license_expiry: licenseExpiry,
-        });
+        await api.post("/drivers", body, config);
       }
       setOpenForm(false);
       setEditing(false);
@@ -103,7 +128,9 @@ export default function Drivers() {
       resetForm();
       await fetchDrivers();
     } catch (err) {
-      setError(getApiErrorMessage(err, "Failed to save driver"));
+      setFormError(getApiErrorMessage(err, "Failed to save driver"));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -112,7 +139,9 @@ export default function Drivers() {
     setCurrentDriver(driver);
     setName(driver.name);
     setPhone(driver.phone);
-    setLicenseImageUrl(driver.driving_license_image_url || "");
+    setLicenceFile(null);
+    setPreview(driver.driving_license_image_url || "");
+    setFormError("");
     setLicenseExpiry(driver.license_expiry ? String(driver.license_expiry).slice(0, 10) : "");
     setStatus(driver.status);
     setOpenForm(true);
@@ -131,7 +160,9 @@ export default function Drivers() {
   const resetForm = () => {
     setName("");
     setPhone("");
-    setLicenseImageUrl("");
+    setLicenceFile(null);
+    setPreview("");
+    setFormError("");
     setLicenseExpiry("");
     setStatus("active");
   };
@@ -297,9 +328,9 @@ export default function Drivers() {
                         <td className="px-6 py-4 text-sm text-slate-600">{d.phone}</td>
                         <td className="px-6 py-4">
                           {d.driving_license_image_url ? (
-                            <span className="flex items-center gap-2 text-xs text-blue-600 hover:underline cursor-pointer">
-                              <Image size={14} /> View Image
-                            </span>
+                            <a href={d.driving_license_image_url} target="_blank" rel="noreferrer" className="flex items-center gap-2 text-xs text-blue-600 hover:underline">
+                              <Image size={14} /> View image
+                            </a>
                           ) : (
                             <span className="text-xs text-slate-400">—</span>
                           )}
@@ -342,86 +373,74 @@ export default function Drivers() {
         </Card>
       </section>
 
-      {/* ── Add/Edit Driver Form ── */}
       {openForm && (
-        <Card className="lg:max-w-md mx-auto mt-8">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-4 mb-6">
-            <h3 className="text-lg font-bold text-slate-900">{editing ? "Edit Driver" : "Add New Driver"}</h3>
-            <Button variant="secondary" size="sm" onClick={() => { setOpenForm(false); setEditing(false); setCurrentDriver(null); resetForm(); }}>
-              <X size={16} />
-            </Button>
-          </div>
-
+        <Modal
+          title={editing ? "Edit driver" : "Add driver"}
+          subtitle="Contact details and driving licence"
+          onClose={closeForm}
+        >
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 gap-4">
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-600 uppercase">Driver Name *</label>
-                <input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Driver full name"
-                  className={inputCls}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-600 uppercase">Phone Number *</label>
-                <input
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  type="tel"
-                  placeholder="+94 77 123 4567"
-                  className={inputCls}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-600 uppercase">Driving License Image URL</label>
-                <input
-                  value={licenseImageUrl}
-                  onChange={(e) => setLicenseImageUrl(e.target.value)}
-                  placeholder="https://example.com/license.jpg"
-                  className={inputCls}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-600 uppercase">License Expiry Date *</label>
-                <input
-                  type="date"
-                  value={licenseExpiry}
-                  onChange={(e) => setLicenseExpiry(e.target.value)}
-                  className={inputCls}
-                />
-              </div>
-
-              <div className="space-y-2">
-                <label className="text-xs font-semibold text-slate-600 uppercase">Status</label>
-                <select
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value)}
-                  className={`${inputCls} bg-white`}
-                >
-                  {DRIVER_STATUSES.map((s) => (
-                    <option key={s.key} value={s.key}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            <label className="block space-y-1.5">
+              <span className="text-sm font-medium text-slate-700">Full name</span>
+              <input autoFocus value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+            </label>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label className="block space-y-1.5">
+              <span className="text-sm font-medium text-slate-700">Phone number</span>
+              <input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+94 77 123 4567" className={inputCls} />
+            </label>
+            <label className="block space-y-1.5">
+              <span className="text-sm font-medium text-slate-700">Licence expiry</span>
+              <input type="date" value={licenseExpiry} onChange={(e) => setLicenseExpiry(e.target.value)} className={inputCls} />
+            </label>
             </div>
+            {editing && (
+            <label className="block space-y-1.5">
+              <span className="text-sm font-medium text-slate-700">Status</span>
+              <select value={status} onChange={(e) => setStatus(e.target.value)} className={inputCls}>
+                {DRIVER_STATUSES.map((s) => (
+                  <option key={s.key} value={s.key}>{s.label}</option>
+                ))}
+              </select>
+            </label>
+            )}
 
-            <div className="mt-6 flex justify-end gap-3">
-              <Button variant="secondary" size="sm" onClick={() => { setOpenForm(false); setEditing(false); setCurrentDriver(null); resetForm(); }}>
-                Cancel
-              </Button>
-              <Button type="submit">
+            <label
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                pickLicence(e.dataTransfer.files[0]);
+              }}
+              className="block cursor-pointer rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-4 text-center transition-colors hover:border-slate-500 focus-within:ring-4 focus-within:ring-slate-950/10"
+            >
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                onChange={(e) => pickLicence(e.target.files[0])}
+              />
+              {preview ? (
+                <img src={preview} alt="Driving licence preview" className="mx-auto max-h-44 rounded-lg object-contain" />
+              ) : (
+                <Upload size={24} className="mx-auto text-slate-400" />
+              )}
+              <span className="mt-2 block text-sm font-medium text-slate-700">
+                {preview ? "Change licence image" : "Upload licence image"}
+              </span>
+              <span className="block text-xs text-slate-500">Click or drop a JPG, PNG or WEBP, up to 5 MB</span>
+            </label>
+
+            {formError && <p role="alert" className="text-sm text-red-600">{formError}</p>}
+
+            <div className="flex justify-end gap-3 pt-2">
+              <Button variant="secondary" size="sm" onClick={closeForm}>Cancel</Button>
+              <Button type="submit" disabled={saving}>
                 {editing ? <Save size={16} /> : <Plus size={16} />}
-                {editing ? "Update Driver" : "Create Driver"}
+                {saving ? "Saving…" : editing ? "Save driver" : "Add driver"}
               </Button>
             </div>
           </form>
-        </Card>
+        </Modal>
       )}
     </div>
   );

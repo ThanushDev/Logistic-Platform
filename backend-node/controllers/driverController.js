@@ -1,4 +1,55 @@
 const { pool } = require('../config/db');
+const cloudinary = require('cloudinary').v2;
+
+cloudinary.config({
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY,
+  api_secret: process.env.CLOUDINARY_API_SECRET,
+  secure: true,
+});
+
+// Licences are stored as private ("authenticated") images. The database keeps
+// "cld:<version>:<format>:<public_id>" and the API returns a signed link.
+function uploadLicence(file, agencyId) {
+  return new Promise((resolve, reject) => {
+    cloudinary.uploader
+      .upload_stream(
+        { folder: `logix/licences/agency_${agencyId}`, type: 'authenticated', resource_type: 'image' },
+        (err, r) => (err ? reject(err) : resolve(`cld:${r.version}:${r.format}:${r.public_id}`)),
+      )
+      .end(file.buffer);
+  });
+}
+
+function parseRef(ref) {
+  if (!ref || !ref.startsWith('cld:')) return null;
+  const [, version, format, ...id] = ref.split(':');
+  return { version, format, publicId: id.join(':') };
+}
+
+function withLicenceUrl(driver) {
+  const ref = parseRef(driver.driving_license_image_url);
+  if (!ref) return driver;
+  return {
+    ...driver,
+    driving_license_image_url: cloudinary.url(ref.publicId, {
+      type: 'authenticated',
+      sign_url: true,
+      version: ref.version,
+      format: ref.format,
+    }),
+  };
+}
+
+async function removeLicence(stored) {
+  const ref = parseRef(stored);
+  if (!ref) return;
+  try {
+    await cloudinary.uploader.destroy(ref.publicId, { type: 'authenticated', invalidate: true });
+  } catch (err) {
+    console.error('[DRIVERS] licence delete failed:', err.message);
+  }
+}
 
 const VALID_DRIVER_STATUSES = ['active', 'on_leave', 'suspended', 'inactive'];
 
@@ -12,7 +63,6 @@ exports.createDriver = async (req, res, next) => {
     const {
       name,
       phone,
-      driving_license_image_url,
       license_expiry,
       user_id,
     } = req.body || {};
@@ -50,14 +100,16 @@ exports.createDriver = async (req, res, next) => {
       }
     }
 
+    const licenceRef = req.file ? await uploadLicence(req.file, agencyId) : null;
+
     const result = await pool.query(
       `INSERT INTO drivers (agency_id, user_id, name, phone, driving_license_image_url, license_expiry)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING id, agency_id, user_id, name, phone, driving_license_image_url, license_expiry, status, created_at`,
-      [agencyId, user_id || null, name, phone, driving_license_image_url || null, license_expiry],
+      [agencyId, user_id || null, name, phone, licenceRef, license_expiry],
     );
 
-    res.status(201).json({ driver: result.rows[0] });
+    res.status(201).json({ driver: withLicenceUrl(result.rows[0]) });
   } catch (err) {
     next(err);
   }
@@ -73,7 +125,7 @@ exports.listDrivers = async (req, res, next) => {
        ORDER BY d.created_at DESC`,
       [req.user.agency_id],
     );
-    res.json({ drivers: result.rows || [] });
+    res.json({ drivers: result.rows.map(withLicenceUrl) });
   } catch (err) {
     console.error('[DRIVERS] listDrivers error:', err.message);
     next(err);
@@ -95,7 +147,7 @@ exports.getDriver = async (req, res, next) => {
       return res.status(404).json({ message: 'Driver not found' });
     }
 
-    res.json({ driver: result.rows[0] });
+    res.json({ driver: withLicenceUrl(result.rows[0]) });
   } catch (err) {
     next(err);
   }
@@ -107,7 +159,6 @@ exports.updateDriver = async (req, res, next) => {
     const {
       name,
       phone,
-      driving_license_image_url,
       license_expiry,
       status,
       user_id,
@@ -124,10 +175,6 @@ exports.updateDriver = async (req, res, next) => {
     if (phone !== undefined) {
       updates.push(`phone = $${paramIndex++}`);
       params.push(phone);
-    }
-    if (driving_license_image_url !== undefined) {
-      updates.push(`driving_license_image_url = $${paramIndex++}`);
-      params.push(driving_license_image_url);
     }
     if (license_expiry !== undefined) {
       updates.push(`license_expiry = $${paramIndex++}`);
@@ -154,6 +201,20 @@ exports.updateDriver = async (req, res, next) => {
       params.push(user_id || null);
     }
 
+    let oldLicence = null;
+    if (req.file) {
+      const existing = await pool.query(
+        'SELECT driving_license_image_url FROM drivers WHERE id = $1 AND agency_id = $2',
+        [id, req.user.agency_id],
+      );
+      if (existing.rows.length === 0) {
+        return res.status(404).json({ message: 'Driver not found or not authorized' });
+      }
+      oldLicence = existing.rows[0].driving_license_image_url;
+      updates.push(`driving_license_image_url = $${paramIndex++}`);
+      params.push(await uploadLicence(req.file, req.user.agency_id));
+    }
+
     if (updates.length === 0) {
       return res.status(400).json({ message: 'No fields to update' });
     }
@@ -169,7 +230,8 @@ exports.updateDriver = async (req, res, next) => {
       return res.status(404).json({ message: 'Driver not found or not authorized' });
     }
 
-    res.json({ driver: result.rows[0] });
+    await removeLicence(oldLicence);
+    res.json({ driver: withLicenceUrl(result.rows[0]) });
   } catch (err) {
     next(err);
   }
@@ -179,7 +241,7 @@ exports.deleteDriver = async (req, res, next) => {
   try {
     const { id } = req.params;
     const result = await pool.query(
-      'DELETE FROM drivers WHERE id = $1 AND agency_id = $2',
+      'DELETE FROM drivers WHERE id = $1 AND agency_id = $2 RETURNING driving_license_image_url',
       [id, req.user.agency_id],
     );
 
@@ -187,6 +249,7 @@ exports.deleteDriver = async (req, res, next) => {
       return res.status(404).json({ message: 'Driver not found or not authorized' });
     }
 
+    await removeLicence(result.rows[0].driving_license_image_url);
     res.json({ message: 'Driver deleted successfully' });
   } catch (err) {
     next(err);

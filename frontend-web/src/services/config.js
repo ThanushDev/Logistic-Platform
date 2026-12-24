@@ -1,14 +1,12 @@
-// Central place for the API/Socket base URL and runtime desktop settings.
+// Central place for the API/Socket base URL.
 //
 // Resolution order:
-//   1. Electron runtime override (saved from the in-app Server Settings screen)
-//   2. Build-time VITE_API_URL
-//   3. Production default (documented Render service URL)
-//   4. Local development default (http://localhost:4000/api)
+//   1. Build-time VITE_API_URL
+//   2. Production default (Back4app backend)
+//   3. Local development default (http://localhost:4000/api)
 
-// Documented default Render backend. Override with VITE_API_URL at build time
-// if your Render service uses a different name.
-export const DEFAULT_PRODUCTION_API_URL = "https://logistics-engine.onrender.com/api";
+export const DEFAULT_PRODUCTION_API_URL =
+  "https://logisticplatform-2mb3133k.back4.app/api";
 export const DEFAULT_DEV_API_URL = "http://localhost:4000/api";
 
 const RUNTIME_API_KEY = "logix_api_url";
@@ -36,14 +34,10 @@ export function normalizeApiUrl(value) {
   }
 }
 
+// The backend address is fixed at build time. Addresses saved by older
+// versions of the desktop app are ignored.
 export function getRuntimeApiUrl() {
-  const bridge = getDesktopBridge();
-  if (!bridge?.runtime?.getApiUrl) return "";
-  try {
-    return normalizeApiUrl(bridge.runtime.getApiUrl());
-  } catch {
-    return "";
-  }
+  return "";
 }
 
 export function getBuildApiUrl() {

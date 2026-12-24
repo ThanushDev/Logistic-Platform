@@ -1,11 +1,8 @@
-import { useState } from "react";
-import { Building2, Server, ShieldCheck, User } from "lucide-react";
+import { Building2, ShieldCheck, User } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
-import { isDesktop } from "../services/config";
 import Card from "../components/ui/Card";
 import Button from "../components/ui/Button";
 import ChangePasswordForm from "../components/ChangePasswordForm";
-import ServerSettingsModal from "../components/ServerSettingsModal";
 import { formatDate, planLabel, statusMeta } from "../utils/status";
 
 const ROLE_LABELS = {
@@ -37,7 +34,6 @@ function InfoRow({ label, value }) {
 
 export default function AgencyProfile() {
   const { user, agency } = useAuth();
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const meta = statusMeta(agency?.status);
   const expired =
     agency?.licence_expires_at && new Date(agency.licence_expires_at).getTime() < Date.now();
@@ -72,15 +68,6 @@ export default function AgencyProfile() {
             </span>
           </div>
         </div>
-        {isDesktop() && (
-          <Button
-            variant="secondary"
-            onClick={() => setSettingsOpen(true)}
-            className="gap-2 self-start sm:self-auto"
-          >
-            <Server size={15} /> Server settings
-          </Button>
-        )}
       </Card>
 
       <Card>
@@ -147,9 +134,6 @@ export default function AgencyProfile() {
         <ChangePasswordForm />
       </Card>
 
-      {settingsOpen && (
-        <ServerSettingsModal onClose={() => setSettingsOpen(false)} />
-      )}
     </div>
   );
 }
